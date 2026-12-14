@@ -5,7 +5,6 @@ import 'dart:io';
 
 import 'package:app_links/app_links.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -32,15 +31,6 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   static const _urlKey = 'url';
-
-  // Canal declarado en AndroidManifest.xml como canal por defecto de FCM.
-  // Debe existir en el código para que Android muestre las notificaciones.
-  static const _highImportanceChannel = AndroidNotificationChannel(
-    'high_importance_channel',
-    'Notificaciones importantes',
-    description: 'Notificaciones de Accion GPS',
-    importance: Importance.high,
-  );
 
   final _initialized = Completer<void>();
   final _authenticated = Completer<void>();
@@ -345,11 +335,14 @@ class _MainScreenState extends State<MainScreen> {
     //    que es requisito para poder obtener el token de FCM.
     await _messaging.requestPermission();
     if (Platform.isAndroid) {
-      // Crea el canal que FCM usa por defecto y pide el permiso de
-      // notificaciones (obligatorio en Android 13+ para mostrar avisos).
-      final androidPlugin = FlutterLocalNotificationsPlugin()
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      await androidPlugin?.createNotificationChannel(_highImportanceChannel);
+      // Crea el canal que FCM usa por defecto (nativo, via MainActivity)
+      // y pide el permiso de notificaciones (obligatorio en Android 13+).
+      try {
+        await const MethodChannel('acciongps/notifications')
+            .invokeMethod('createHighImportanceChannel');
+      } catch (e) {
+        developer.log('createHighImportanceChannel failed', error: e);
+      }
       await Permission.notification.request();
     }
     // 2) Pre-calienta el token. En iOS puede tardar hasta que APNs responda;

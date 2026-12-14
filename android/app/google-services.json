@@ -7,6 +7,25 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:350823932058:android:66b1bc23089b6ec05dff23",
+        "android_client_info": {
+          "package_name": "com.acciongps.client"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBbFUaw8BJh1WRl501uR7Sr65CYBe4XJC8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:350823932058:android:e4125872544ac26a5dff23",
         "android_client_info": {
           "package_name": "org.acciongps.manager"

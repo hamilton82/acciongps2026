@@ -65,47 +65,90 @@ class Rebrander2026:
         except Exception:
             return None
 
-    def _read_package_from_firebase(self):
-        gs = self.root / "assets" / "google-services.json"
-        if gs.exists():
+    def _list_android_clients(self):
+        """Todas las apps (package names) encontradas en google-services.json."""
+        for rel in ("assets/google-services.json", "android/app/google-services.json"):
+            p = self.root / rel
+            if not p.exists():
+                continue
             try:
-                data = json.loads(gs.read_text(encoding="utf-8"))
-                for client in data.get("client", []):
-                    ci = client.get("client_info", {})
-                    if "android_client_info" in ci:
-                        return ci["android_client_info"].get("package_name", "")
+                data = json.loads(p.read_text(encoding="utf-8"))
+                packages = [
+                    c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+                    for c in data.get("client", [])
+                ]
+                packages = [x for x in packages if x]
+                if packages:
+                    return packages
             except Exception:
-                pass
-        plist = self.root / "assets" / "GoogleService-Info.plist"
-        if plist.exists():
-            try:
-                c = plist.read_text(encoding="utf-8")
-                m = re.search(r"<key>BUNDLE_ID</key>\s*<string>([^<]+)</string>", c)
-                if m:
-                    return m.group(1)
-            except Exception:
-                pass
-        return None
+                continue
+        return []
 
-    def _find_android_client(self, data):
-        """Find android client info. Returns dict with keys:
+    def _select_package(self):
+        """Elige cual de las apps del proyecto se va a rebrandear. Si
+        google-services.json tiene mas de una app, las lista y pregunta."""
+        packages = self._list_android_clients()
+        saved = self._load_config()
+        saved_pkg = saved.get("package", "") if saved else ""
+
+        if len(packages) > 1:
+            default = saved_pkg if saved_pkg in packages else packages[0]
+            print(f"\n  google-services.json contiene {len(packages)} apps:")
+            for i, pkg in enumerate(packages, 1):
+                mark = "  <- config guardada" if pkg == saved_pkg else ""
+                print(f"    {i}. {pkg}{mark}")
+            choice = input(f"  Elige 1-{len(packages)} o escribe el package (Enter='{default}'): ").strip()
+            if not choice:
+                return default
+            if choice.isdigit() and 1 <= int(choice) <= len(packages):
+                return packages[int(choice) - 1]
+            if choice in packages:
+                return choice
+            print(f"  Aviso: '{choice}' no esta en google-services.json.")
+            return choice
+
+        detected = packages[0] if packages else None
+        if not detected:
+            # Fallback: BUNDLE_ID del plist de iOS
+            plist = self.root / "assets" / "GoogleService-Info.plist"
+            if plist.exists():
+                try:
+                    c = plist.read_text(encoding="utf-8")
+                    m = re.search(r"<key>BUNDLE_ID</key>\s*<string>([^<]+)</string>", c)
+                    if m:
+                        detected = m.group(1)
+                except Exception:
+                    pass
+        if detected:
+            print(f"\n  Package detected: {detected}")
+            return input(f"  Package (Enter='{detected}'): ").strip() or detected
+        return input("\n  Package (default: org.acciongps.manager): ").strip() or "org.acciongps.manager"
+
+    def _find_android_client(self, data, package=None):
+        """Find android client info for the given package (first client if
+        package is None or not found). Returns dict with keys:
         api_key, app_id, package, project_id, project_number, storage_bucket"""
         result = {}
-        for client in data.get("client", []):
-            ci = client.get("client_info", {})
-            if "android_client_info" in ci:
-                ai = ci["android_client_info"]
-                result["package"] = ai.get("package_name", "")
-                result["app_id"] = ci.get("mobilesdk_app_id", "")
-                break
-        # api_key from first client's api_key array
-        for client in data.get("client", []):
-            for ak in client.get("api_key", []):
+        clients = [
+            c for c in data.get("client", [])
+            if "android_client_info" in c.get("client_info", {})
+        ]
+        chosen = None
+        if package:
+            for c in clients:
+                if c["client_info"]["android_client_info"].get("package_name") == package:
+                    chosen = c
+                    break
+        if chosen is None and clients:
+            chosen = clients[0]
+        if chosen is not None:
+            ci = chosen.get("client_info", {})
+            result["package"] = ci.get("android_client_info", {}).get("package_name", "")
+            result["app_id"] = ci.get("mobilesdk_app_id", "")
+            for ak in chosen.get("api_key", []):
                 if ak.get("current_key"):
                     result["api_key"] = ak["current_key"]
                     break
-            if "api_key" in result:
-                break
         proj = data.get("project_info", {})
         result["project_id"] = proj.get("project_id", "")
         result["project_number"] = proj.get("project_number", "")
@@ -193,12 +236,7 @@ class Rebrander2026:
                 return self._edit_saved(saved)
             print()
 
-        detected = self._read_package_from_firebase()
-        if detected:
-            print(f"\n  Package detected: {detected}")
-            self.package = input(f"  Package (Enter='{detected}'): ").strip() or detected
-        else:
-            self.package = input("\n  Package (default: org.acciongps.manager): ").strip() or "org.acciongps.manager"
+        self.package = self._select_package()
 
         self.app_name = input("  App name: ").strip() or "AccionGPS Manager"
         self.scheme = self.package
@@ -434,10 +472,45 @@ class Rebrander2026:
             if src.exists() and src != dest:
                 shutil.move(str(src), str(dest))
         if dest.exists():
+            # MainActivity completo: conserva FlutterFragmentActivity (para
+            # local_auth) y crea el canal de FCM via MethodChannel. No usar
+            # una version minima o se pierde el codigo de notificaciones.
             dest.write_text(
-                f"package {self.package}\n\n"
-                "import io.flutter.embedding.android.FlutterFragmentActivity\n\n"
-                "class MainActivity : FlutterFragmentActivity()\n",
+                f"package {self.package}\n"
+                "\n"
+                "import android.app.NotificationChannel\n"
+                "import android.app.NotificationManager\n"
+                "import android.os.Build\n"
+                "import io.flutter.embedding.android.FlutterFragmentActivity\n"
+                "import io.flutter.embedding.engine.FlutterEngine\n"
+                "import io.flutter.plugin.common.MethodChannel\n"
+                "\n"
+                "class MainActivity : FlutterFragmentActivity() {\n"
+                "    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n"
+                "        super.configureFlutterEngine(flutterEngine)\n"
+                "        // Canal de notificaciones por defecto de FCM (lo declara el\n"
+                "        // AndroidManifest como default_notification_channel_id). Se crea\n"
+                "        // aqui en nativo para no depender de plugins de terceros.\n"
+                "        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, \"acciongps/notifications\")\n"
+                "            .setMethodCallHandler { call, result ->\n"
+                "                if (call.method == \"createHighImportanceChannel\") {\n"
+                "                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n"
+                "                        val channel = NotificationChannel(\n"
+                "                            \"high_importance_channel\",\n"
+                "                            \"Notificaciones importantes\",\n"
+                "                            NotificationManager.IMPORTANCE_HIGH\n"
+                "                        )\n"
+                "                        channel.description = \"Notificaciones de " + str(self.app_name or "Accion GPS") + "\"\n"
+                "                        getSystemService(NotificationManager::class.java)\n"
+                "                            .createNotificationChannel(channel)\n"
+                "                    }\n"
+                "                    result.success(true)\n"
+                "                } else {\n"
+                "                    result.notImplemented()\n"
+                "                }\n"
+                "            }\n"
+                "    }\n"
+                "}\n",
                 encoding="utf-8",
             )
         print("  MainActivity.kt")
@@ -477,9 +550,30 @@ class Rebrander2026:
     def update_google_services(self):
         src = self.root / "assets" / "google-services.json"
         dst = self.root / "android" / "app" / "google-services.json"
-        if src.exists():
-            shutil.copy2(str(src), str(dst))
-            print("  google-services.json")
+        if not src.exists():
+            return
+        # Si hay varias apps en el JSON, dejar solo la elegida para que
+        # Gradle/Firebase usen exactamente el paquete seleccionado.
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            clients = data.get("client", [])
+            keep = [
+                c for c in clients
+                if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == self.package
+            ]
+            if keep and len(clients) > 1:
+                filtered = dict(data)
+                filtered["client"] = keep
+                dst.write_text(
+                    json.dumps(filtered, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                print(f"  google-services.json (solo {self.package})")
+                return
+        except Exception as e:
+            print(f"  google-services.json filter error: {e}")
+        shutil.copy2(str(src), str(dst))
+        print("  google-services.json")
 
     # ------------------------------------------------------------------
     # firebase_options.dart
@@ -498,7 +592,7 @@ class Rebrander2026:
         if gs_path.exists():
             try:
                 data = json.loads(gs_path.read_text(encoding="utf-8"))
-                android = self._find_android_client(data)
+                android = self._find_android_client(data, self.package)
                 c = path.read_text(encoding="utf-8")
                 android_block = (
                     f"  static const FirebaseOptions android = FirebaseOptions(\n"
@@ -555,6 +649,22 @@ class Rebrander2026:
         src_plist = self.root / "assets" / "GoogleService-Info.plist"
         dst_plist = ios_dir / "Runner" / "GoogleService-Info.plist"
         if src_plist.exists():
+            # El plist es de UNA sola app: verificar que coincida con la elegida.
+            try:
+                c = src_plist.read_text(encoding="utf-8")
+                m = re.search(r"<key>BUNDLE_ID</key>\s*<string>([^<]+)</string>", c)
+                plist_bundle = m.group(1) if m else ""
+            except Exception:
+                plist_bundle = ""
+            if plist_bundle and plist_bundle != self.package:
+                print("\n  ⚠ AVISO iOS:")
+                print(f"    GoogleService-Info.plist es de '{plist_bundle}',")
+                print(f"    pero elegiste '{self.package}'.")
+                print(f"    Si sigues, iOS quedara con el plist equivocado (Firebase no funcionara).")
+                ans = input("    Actualizar iOS igual? (s/N): ").strip().lower()
+                if ans not in ("s", "si", "sí", "y", "yes"):
+                    print("    iOS omitido: se mantiene el config actual.")
+                    return
             shutil.copy2(str(src_plist), str(dst_plist))
             print("  ios/Runner/GoogleService-Info.plist")
         info = ios_dir / "Runner" / "Info.plist"
