@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:app_links/app_links.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -31,6 +32,15 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   static const _urlKey = 'url';
+
+  // Canal declarado en AndroidManifest.xml como canal por defecto de FCM.
+  // Debe existir en el código para que Android muestre las notificaciones.
+  static const _highImportanceChannel = AndroidNotificationChannel(
+    'high_importance_channel',
+    'Notificaciones importantes',
+    description: 'Notificaciones de Accion GPS',
+    importance: Importance.high,
+  );
 
   final _initialized = Completer<void>();
   final _authenticated = Completer<void>();
@@ -332,6 +342,14 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _initNotifications() async {
     await _initialized.future;
+    if (Platform.isAndroid) {
+      // Crea el canal que FCM usa por defecto y pide el permiso de
+      // notificaciones (obligatorio en Android 13+ para mostrar avisos).
+      final androidPlugin = FlutterLocalNotificationsPlugin()
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.createNotificationChannel(_highImportanceChannel);
+      await Permission.notification.request();
+    }
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       final eventId = message.data['eventId'];
       if (eventId != null) {

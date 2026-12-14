@@ -81,3 +81,7 @@ assets/p8.p8
 assets/upload-keystore-std.p12
 assets/cert test.cer
 
+
+# Credenciales Firebase (nunca subir)
+*service-account*.json
+*fcm*credenciales*.json
