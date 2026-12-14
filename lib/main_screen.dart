@@ -341,7 +341,9 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _initNotifications() async {
-    await _initialized.future;
+    // 1) Permiso lo antes posible: en iOS ademas dispara el registro con APNs,
+    //    que es requisito para poder obtener el token de FCM.
+    await _messaging.requestPermission();
     if (Platform.isAndroid) {
       // Crea el canal que FCM usa por defecto y pide el permiso de
       // notificaciones (obligatorio en Android 13+ para mostrar avisos).
@@ -350,13 +352,22 @@ class _MainScreenState extends State<MainScreen> {
       await androidPlugin?.createNotificationChannel(_highImportanceChannel);
       await Permission.notification.request();
     }
+    // 2) Pre-calienta el token. En iOS puede tardar hasta que APNs responda;
+    //    si se pide antes de tiempo getToken() devuelve null y el servidor
+    //    nunca recibe el token (sin token no hay push en el iPhone).
+    try {
+      await _messaging.getToken();
+    } catch (e) {
+      developer.log('FCM getToken warmup failed', error: e);
+    }
+
+    await _initialized.future;
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       final eventId = message.data['eventId'];
       if (eventId != null) {
         _controller.loadRequest(Uri.parse('${_getUrl()}?eventId=$eventId'));
       }
     });
-    await _messaging.requestPermission();
     await _authenticated.future.timeout(Duration(seconds: 30), onTimeout: () {});
     _messaging.onTokenRefresh.listen((newToken) {
       _controller.runJavaScript("updateNotificationToken?.('$newToken')");
@@ -370,6 +381,26 @@ class _MainScreenState extends State<MainScreen> {
     });
   }
 
+  /// Obtiene el token FCM y lo envia al servidor. En iOS el token puede
+  /// tardar unos segundos en estar disponible (registro con APNs), asi que
+  /// reintenta en lugar de quedarse sin enviarlo.
+  Future<void> _sendNotificationTokenWithRetry() async {
+    for (var attempt = 0; attempt < 5; attempt++) {
+      try {
+        final token = await _messaging.getToken();
+        if (token != null) {
+          developer.log('FCM token obtained on attempt ${attempt + 1}');
+          _controller.runJavaScript("updateNotificationToken?.('$token')");
+          return;
+        }
+      } catch (e) {
+        developer.log('FCM getToken attempt ${attempt + 1} failed', error: e);
+      }
+      await Future.delayed(const Duration(seconds: 2));
+    }
+    developer.log('FCM token still unavailable after retries');
+  }
+
   void _handleWebMessage(JavaScriptMessage interfaceMessage) async {
     final List<String> parts = interfaceMessage.message.split('|');
     switch (parts[0]) {
@@ -377,10 +408,7 @@ class _MainScreenState extends State<MainScreen> {
         if (parts.length > 1) {
           await _loginTokenStore.save(parts[1]);
         }
-        final notificationToken = await _messaging.getToken();
-        if (notificationToken != null) {
-          _controller.runJavaScript("updateNotificationToken?.('$notificationToken')");
-        }
+        await _sendNotificationTokenWithRetry();
       case 'authentication':
         final loginToken = await _loginTokenStore.read(true);
         if (loginToken != null) {
