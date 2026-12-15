@@ -43,6 +43,77 @@ class _MainScreenState extends State<MainScreen> {
   final _messaging = FirebaseMessaging.instance;
   String? _loadingError;
 
+  // Diagnostico de notificaciones push (visible en pantalla)
+  String _lastWebMessage = 'ninguno';
+  bool _directRegistered = false;
+
+  /// Muestra el estado del registro push en un SnackBar.
+  void _showPushStatus(String status) {
+    developer.log('PUSH STATUS: $status');
+    final messenger = messengerKey.currentState;
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Notificaciones push: $status'),
+        duration: const Duration(seconds: 7),
+      ),
+    );
+  }
+
+  /// Registra el token FCM DIRECTAMENTE en el servidor (Traccar API),
+  /// sin depender de la web dentro del webview. Usa el token de sesion
+  /// que la web nos envia en el mensaje "login".
+  Future<String> _registerTokenDirectly(String fcmToken) async {
+    try {
+      final loginToken = await _loginTokenStore.read(false);
+      if (loginToken == null || loginToken.isEmpty) {
+        return 'sin token de sesion en la app';
+      }
+      final origin = Uri.parse(_getUrl()).origin;
+      final q = Uri.encodeComponent(loginToken);
+      final headers = {'Authorization': 'Bearer $loginToken'};
+
+      final me = await http
+          .get(Uri.parse('$origin/api/session?token=$q'), headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (me.statusCode != 200) {
+        return 'servidor respondio ${me.statusCode} al leer usuario';
+      }
+      final user = jsonDecode(utf8.decode(me.bodyBytes)) as Map<String, dynamic>;
+      final attrs = Map<String, dynamic>.from(user['attributes'] as Map? ?? {});
+      final current = (attrs['notificationTokens'] as String? ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (current.contains(fcmToken)) {
+        _directRegistered = true;
+        return 'ya estaba registrado en el servidor';
+      }
+      current.add(fcmToken);
+      // Igual que la web: conserva los ultimos 3 tokens.
+      attrs['notificationTokens'] = current.length > 3
+          ? current.sublist(current.length - 3).join(',')
+          : current.join(',');
+      user['attributes'] = attrs;
+      final put = await http
+          .put(
+            Uri.parse('$origin/api/users/${user['id']}?token=$q'),
+            headers: {...headers, 'Content-Type': 'application/json'},
+            body: jsonEncode(user),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (put.statusCode == 200 || put.statusCode == 204) {
+        _directRegistered = true;
+        return 'REGISTRADO en el servidor';
+      }
+      return 'servidor rechazo guardar el token (${put.statusCode})';
+    } catch (e) {
+      return 'error de red: $e';
+    }
+  }
+
   Future<void> _ensureInitialUrlSelected() async {
     final existing = _preferences.getString(_urlKey);
     if (existing != null && existing.isNotEmpty) return;
@@ -355,6 +426,20 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     await _initialized.future;
+    // Red de seguridad: si ya hay sesion guardada en la app, registra el
+    // token directamente aunque la web no envie el mensaje "login"
+    // (pasa si la sesion se restaura sola al abrir la app).
+    Future.delayed(const Duration(seconds: 8), () async {
+      if (_directRegistered) return;
+      try {
+        final stored = await _loginTokenStore.read(false);
+        if (stored == null || stored.isEmpty) return;
+        developer.log('PUSH safety net: registering stored-session token');
+        await _sendNotificationTokenWithRetry();
+      } catch (e) {
+        developer.log('PUSH safety net failed', error: e);
+      }
+    });
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       final eventId = message.data['eventId'];
       if (eventId != null) {
@@ -362,8 +447,10 @@ class _MainScreenState extends State<MainScreen> {
       }
     });
     await _authenticated.future.timeout(Duration(seconds: 30), onTimeout: () {});
-    _messaging.onTokenRefresh.listen((newToken) {
+    _messaging.onTokenRefresh.listen((newToken) async {
       _controller.runJavaScript("updateNotificationToken?.('$newToken')");
+      final result = await _registerTokenDirectly(newToken);
+      developer.log('onTokenRefresh direct register: $result');
     });
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
       final notification = message.notification;
@@ -378,24 +465,52 @@ class _MainScreenState extends State<MainScreen> {
   /// tardar unos segundos en estar disponible (registro con APNs), asi que
   /// reintenta en lugar de quedarse sin enviarlo.
   Future<void> _sendNotificationTokenWithRetry() async {
+    String? token;
     for (var attempt = 0; attempt < 5; attempt++) {
       try {
-        final token = await _messaging.getToken();
-        if (token != null) {
-          developer.log('FCM token obtained on attempt ${attempt + 1}');
-          _controller.runJavaScript("updateNotificationToken?.('$token')");
-          return;
-        }
+        token = await _messaging.getToken();
+        if (token != null) break;
       } catch (e) {
         developer.log('FCM getToken attempt ${attempt + 1} failed', error: e);
       }
       await Future.delayed(const Duration(seconds: 2));
     }
-    developer.log('FCM token still unavailable after retries');
+
+    if (token == null) {
+      // Diagnostico: permiso y estado de APNs en iOS.
+      var detail = '';
+      if (Platform.isIOS) {
+        try {
+          final settings = await _messaging.getNotificationSettings();
+          final apns = await _messaging.getAPNSToken();
+          detail = ' (permiso: ${settings.authorizationStatus.name}, '
+              'APNs: ${apns == null ? 'SIN REGISTRAR' : 'ok'}, '
+              'ultimo mensaje web: $_lastWebMessage)';
+        } catch (e) {
+          detail = ' (error al consultar APNs: $e)';
+        }
+      }
+      _showPushStatus('NO se pudo obtener token FCM$detail');
+      return;
+    }
+
+    developer.log('FCM token obtained');
+
+    // 1) Aviso a la web (mantiene su estado y localStorage al dia).
+    try {
+      await _controller.runJavaScript("updateNotificationToken?.('$token')");
+    } catch (e) {
+      developer.log('updateNotificationToken JS failed', error: e);
+    }
+
+    // 2) Registro DIRECTO en el servidor: no depende de la web.
+    final result = await _registerTokenDirectly(token);
+    _showPushStatus('token FCM ok -> $result');
   }
 
   void _handleWebMessage(JavaScriptMessage interfaceMessage) async {
     final List<String> parts = interfaceMessage.message.split('|');
+    _lastWebMessage = parts[0];
     switch (parts[0]) {
       case 'login':
         if (parts.length > 1) {

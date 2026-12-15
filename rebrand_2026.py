@@ -738,7 +738,7 @@ class Rebrander2026:
         if (self.root / "ios").exists():
             print("  iOS (App Store):")
             print("  5. Verifica que versionName sea MAYOR que la ultima version")
-            print("     publicada en App Store Connect (si publicaste 1.0.0, usa 1.0.1+)")
+            print("     publicada en App Store Connect (si publicaste 1.0.2, usa 1.0.3+)")
             print("  6. Lanza el workflow ios-upload en Codemagic")
             print("  7. En App Store Connect: crear version nueva -> anadir compilacion")
             print("     -> enviar a revision")
