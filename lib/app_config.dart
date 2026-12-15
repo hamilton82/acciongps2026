@@ -17,7 +17,7 @@ class ServerOption {
 }
 
 class AppConfig {
-  static const appName = 'Accion GPS';
+  static const appName = 'AccionGPS';
   static const packageId = 'org.acciongps.manager';
   static const scheme = 'org.acciongps.manager';
 
@@ -25,18 +25,10 @@ class AppConfig {
 
   static const servers = <ServerOption>[
     ServerOption(
-      title: 'AccionGps',
-      subtitle: "Server Principal",
-        url: 'https://server.acciongps.com/login',
+      title: 'Acciongps',
+      url: 'https://server.acciongps.com',
       assetPath: defaultAssetPath,
       color: Color(0xFF1565C0),
-    ),
-    ServerOption(
-      title: 'Devs AccionGPS',
-      subtitle: "Server Demo",
-        url: 'https://devs.acciongps.com/login',
-      assetPath: defaultAssetPath,
-      color: Color(0xFF2196F3),
     ),
   ];
 

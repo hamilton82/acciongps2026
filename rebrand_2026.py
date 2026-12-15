@@ -680,8 +680,16 @@ class Rebrander2026:
         pbx = ios_dir / "Runner.xcodeproj" / "project.pbxproj"
         if pbx.exists():
             c = pbx.read_text(encoding="utf-8")
-            for old in ["org.acciongps.manager", "org.traccar.manager", "com.example.traccarManager"]:
-                c = c.replace(old, self.package)
+
+            def _repl_bundle(m):
+                val = m.group(1).strip()
+                if val.endswith(".RunnerTests"):
+                    return f"PRODUCT_BUNDLE_IDENTIFIER = {self.package}.RunnerTests;"
+                return f"PRODUCT_BUNDLE_IDENTIFIER = {self.package};"
+
+            # Pasa cualquier bundle ID anterior al elegido (funciona en
+            # cualquier direccion: manager->client o client->manager).
+            c = re.sub(r"PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);", _repl_bundle, c)
             pbx.write_text(c, encoding="utf-8")
             print("  ios project.pbxproj")
 
@@ -727,6 +735,13 @@ class Rebrander2026:
         print("  2. flutter pub get")
         print("  3. flutter build appbundle --release  (AAB for Play Store)")
         print("  4. flutter build apk --release         (APK for direct install)")
+        if (self.root / "ios").exists():
+            print("  iOS (App Store):")
+            print("  5. Verifica que versionName sea MAYOR que la ultima version")
+            print("     publicada en App Store Connect (si publicaste 1.0.0, usa 1.0.1+)")
+            print("  6. Lanza el workflow ios-upload en Codemagic")
+            print("  7. En App Store Connect: crear version nueva -> anadir compilacion")
+            print("     -> enviar a revision")
 
     def run(self):
         if not self.get_user_input():

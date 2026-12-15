@@ -22,7 +22,7 @@ class MainActivity : FlutterFragmentActivity() {
                             "Notificaciones importantes",
                             NotificationManager.IMPORTANCE_HIGH
                         )
-                        channel.description = "Notificaciones de Accion GPS"
+                        channel.description = "Notificaciones de AccionGPS"
                         getSystemService(NotificationManager::class.java)
                             .createNotificationChannel(channel)
                     }
