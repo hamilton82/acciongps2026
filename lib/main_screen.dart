@@ -46,6 +46,7 @@ class _MainScreenState extends State<MainScreen> {
   // Diagnostico de notificaciones push (visible en pantalla)
   String _lastWebMessage = 'ninguno';
   bool _directRegistered = false;
+  String? _fcmToken;
 
   /// Muestra el estado del registro push en un SnackBar.
   void _showPushStatus(String status) {
@@ -56,7 +57,7 @@ class _MainScreenState extends State<MainScreen> {
     messenger.showSnackBar(
       SnackBar(
         content: Text('Notificaciones push: $status'),
-        duration: const Duration(seconds: 7),
+        duration: const Duration(seconds: 12),
       ),
     );
   }
@@ -370,6 +371,11 @@ class _MainScreenState extends State<MainScreen> {
           onPageStarted: (String url) {
             setState(() => _loadingError = null);
           },
+          onPageFinished: (String url) {
+            if (!_directRegistered && Uri.parse(url).authority == Uri.parse(_getUrl()).authority) {
+              _registerTokenInPage();
+            }
+          },
           onWebResourceError: (WebResourceError error) {
             if (error.errorType == WebResourceErrorType.webContentProcessTerminated) {
               _controller.reload();
@@ -420,7 +426,7 @@ class _MainScreenState extends State<MainScreen> {
     //    si se pide antes de tiempo getToken() devuelve null y el servidor
     //    nunca recibe el token (sin token no hay push en el iPhone).
     try {
-      await _messaging.getToken();
+      _fcmToken = await _messaging.getToken();
     } catch (e) {
       developer.log('FCM getToken warmup failed', error: e);
     }
@@ -448,6 +454,7 @@ class _MainScreenState extends State<MainScreen> {
     });
     await _authenticated.future.timeout(Duration(seconds: 30), onTimeout: () {});
     _messaging.onTokenRefresh.listen((newToken) async {
+      _fcmToken = newToken;
       _controller.runJavaScript("updateNotificationToken?.('$newToken')");
       final result = await _registerTokenDirectly(newToken);
       developer.log('onTokenRefresh direct register: $result');
@@ -508,10 +515,55 @@ class _MainScreenState extends State<MainScreen> {
     _showPushStatus('token FCM ok -> $result');
   }
 
+  /// Registra el token FCM usando la sesion que ya tiene el WebView (cookies),
+  /// sin depender del mensaje "login" de la web. El resultado vuelve a la app
+  /// por el canal appInterface (mensaje "fcm|...") y se muestra en pantalla.
+  Future<void> _registerTokenInPage() async {
+    try {
+      final token = _fcmToken ??= await _messaging.getToken();
+      if (token == null) {
+        _showPushStatus('sin token FCM (APNs aun no listo)');
+        return;
+      }
+      const script = r'''
+(async () => {
+  const post = m => (window.webkit && window.webkit.messageHandlers.appInterface
+    ? window.webkit.messageHandlers.appInterface
+    : window.appInterface).postMessage('fcm|' + m);
+  try {
+    const s = await fetch('/api/session', { credentials: 'include', headers: { Accept: 'application/json' } });
+    if (!s.ok) { post('sin sesion en la web (' + s.status + '), haz login'); return; }
+    const u = await s.json();
+    const a = u.attributes || {};
+    const cur = (a.notificationTokens || '').split(',').filter(Boolean);
+    if (cur.includes('TOKEN_AQUI')) { post('ya estaba registrado'); return; }
+    cur.push('TOKEN_AQUI');
+    a.notificationTokens = cur.slice(-3).join(',');
+    u.attributes = a;
+    const p = await fetch('/api/users/' + u.id, {
+      method: 'PUT', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(u)
+    });
+    post(p.ok ? 'REGISTRADO en el servidor' : 'servidor rechazo guardar (' + p.status + ')');
+  } catch (e) { post('error: ' + e); }
+})();
+''';
+      await _controller.runJavaScript(script.replaceAll('TOKEN_AQUI', token));
+    } catch (e) {
+      _showPushStatus('error al registrar: $e');
+    }
+  }
+
   void _handleWebMessage(JavaScriptMessage interfaceMessage) async {
     final List<String> parts = interfaceMessage.message.split('|');
     _lastWebMessage = parts[0];
     switch (parts[0]) {
+      case 'fcm':
+        final result = parts.sublist(1).join('|');
+        if (result.startsWith('REGISTRADO') || result.startsWith('ya estaba')) {
+          _directRegistered = true;
+        }
+        _showPushStatus('token FCM -> $result');
       case 'login':
         if (parts.length > 1) {
           await _loginTokenStore.save(parts[1]);
