@@ -135,6 +135,32 @@ workflows:
         submit_to_testflight: false
         submit_to_app_store: false
 
+  ios-adhoc:
+    name: iOS Ad Hoc (instalar en iPad sin TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+      ios_signing:
+        certificates:
+          - ios2
+        provisioning_profiles:
+          - acciongps_adhoc
+    scripts:
+      - mkdir -p output
+      - *install_dependencies
+      - *disable_spm_use_cocoapods
+      - name: Set up code signing settings on Xcode project
+        script: >
+          xcode-project use-profiles
+          --archive-method=ad-hoc
+          --custom-export-options='{"method":"ad-hoc"}'
+      - name: Build iOS IPA (ad hoc, signed release)
+        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+      - *verify_release_ipa
+    artifacts:
+      - build/ios/ipa/*.ipa
+
   ios-simulator:
     name: iOS Simulator Preview
     instance_type: mac_mini_m2
