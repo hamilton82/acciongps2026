@@ -475,7 +475,9 @@ class _MainScreenState extends State<MainScreen> {
     String? token;
     for (var attempt = 0; attempt < 5; attempt++) {
       try {
-        token = await _messaging.getToken();
+        // Timeout obligatorio: en iOS getToken() puede quedarse colgado si
+        // APNs no responde; sin esto nunca llegariamos a mostrar el aviso.
+        token = await _messaging.getToken().timeout(const Duration(seconds: 5));
         if (token != null) break;
       } catch (e) {
         developer.log('FCM getToken attempt ${attempt + 1} failed', error: e);
@@ -520,7 +522,7 @@ class _MainScreenState extends State<MainScreen> {
   /// por el canal appInterface (mensaje "fcm|...") y se muestra en pantalla.
   Future<void> _registerTokenInPage() async {
     try {
-      final token = _fcmToken ??= await _messaging.getToken();
+      final token = _fcmToken ??= await _messaging.getToken().timeout(const Duration(seconds: 5));
       if (token == null) {
         _showPushStatus('sin token FCM (APNs aun no listo)');
         return;
