@@ -145,7 +145,7 @@ workflows:
         certificates:
           - ios2
         provisioning_profiles:
-          - acciongps_adhoc
+          - test ipad
     scripts:
       - mkdir -p output
       - *install_dependencies
@@ -156,7 +156,7 @@ workflows:
           --archive-method=ad-hoc
           --custom-export-options='{"method":"ad-hoc"}'
       - name: Build iOS IPA (ad hoc, signed release)
-        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+        script: flutter build ipa --release --build-number="$(date +%Y%m%d%H%M%S)" --export-options-plist=/Users/builder/export_options.plist
       - *verify_release_ipa
     artifacts:
       - build/ios/ipa/*.ipa
