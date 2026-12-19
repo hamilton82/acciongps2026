@@ -62,6 +62,49 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
+  /// En iOS el token de APNs puede tardar unos segundos (o mas) en llegar
+  /// tras conceder el permiso. getToken() lanza apns-token-not-set si se
+  /// llama antes, asi que esperamos aqui hasta que este listo.
+  /// Devuelve true si APNs entrego su token.
+  Future<bool> _waitForApnsToken({int maxSeconds = 30}) async {
+    if (!Platform.isIOS) return true;
+    final deadline = DateTime.now().add(Duration(seconds: maxSeconds));
+    while (DateTime.now().isBefore(deadline)) {
+      try {
+        final apns = await _messaging.getAPNSToken();
+        if (apns != null) return true;
+      } catch (e) {
+        developer.log('getAPNSToken failed', error: e);
+      }
+      await Future.delayed(const Duration(seconds: 1));
+    }
+    return false;
+  }
+
+  /// getToken() seguro: en iOS espera antes a que APNs este listo y nunca
+  /// deja caer la excepcion apns-token-not-set (devuelve null y la
+  /// diagnostica quien llama).
+  Future<String?> _getTokenSafe() async {
+    if (Platform.isIOS) {
+      final settings = await _messaging.getNotificationSettings();
+      if (settings.authorizationStatus == AuthorizationStatus.denied) {
+        developer.log('iOS: permiso de notificaciones DENEGADO por el usuario');
+        return null;
+      }
+      final ready = await _waitForApnsToken();
+      if (!ready) {
+        developer.log('iOS: APNs no entrego token (timeout)');
+        // Igual lo intentamos: si el fallo era otra cosa, getToken avisa.
+      }
+    }
+    try {
+      return await _messaging.getToken().timeout(const Duration(seconds: 10));
+    } catch (e) {
+      developer.log('getToken failed', error: e);
+      return null;
+    }
+  }
+
   /// Registra el token FCM DIRECTAMENTE en el servidor (Traccar API),
   /// sin depender de la web dentro del webview. Usa el token de sesion
   /// que la web nos envia en el mensaje "login".
@@ -422,14 +465,14 @@ class _MainScreenState extends State<MainScreen> {
       }
       await Permission.notification.request();
     }
-    // 2) Pre-calienta el token. En iOS puede tardar hasta que APNs responda;
-    //    si se pide antes de tiempo getToken() devuelve null y el servidor
-    //    nunca recibe el token (sin token no hay push en el iPhone).
-    try {
-      _fcmToken = await _messaging.getToken();
-    } catch (e) {
-      developer.log('FCM getToken warmup failed', error: e);
-    }
+    // 2) Pre-calienta el token EN SEGUNDO PLANO. En iOS HAY QUE ESPERAR a
+    //    que APNs entregue su token: si getToken() se llama antes lanza
+    //    apns-token-not-set y el servidor nunca recibe el token (sin token
+    //    no hay push en iPhone). No bloqueamos el arranque por eso.
+    unawaited(() async {
+      _fcmToken = await _getTokenSafe();
+      developer.log('FCM warmup: ${_fcmToken == null ? 'SIN TOKEN' : 'token listo'}');
+    }());
 
     await _initialized.future;
     // Red de seguridad: si ya hay sesion guardada en la app, registra el
@@ -473,15 +516,17 @@ class _MainScreenState extends State<MainScreen> {
   /// reintenta en lugar de quedarse sin enviarlo.
   Future<void> _sendNotificationTokenWithRetry() async {
     String? token;
+    // En iOS espera primero a que APNs entregue su token; sin eso cada
+    // intento de getToken() lanza apns-token-not-set y se pierde el registro.
+    if (Platform.isIOS && await _waitForApnsToken() == false) {
+      _showPushStatus(
+          'APNs sin token tras 30s (permiso: '
+          '${(await _messaging.getNotificationSettings()).authorizationStatus.name})');
+      return;
+    }
     for (var attempt = 0; attempt < 5; attempt++) {
-      try {
-        // Timeout obligatorio: en iOS getToken() puede quedarse colgado si
-        // APNs no responde; sin esto nunca llegariamos a mostrar el aviso.
-        token = await _messaging.getToken().timeout(const Duration(seconds: 5));
-        if (token != null) break;
-      } catch (e) {
-        developer.log('FCM getToken attempt ${attempt + 1} failed', error: e);
-      }
+      token = await _getTokenSafe();
+      if (token != null) break;
       await Future.delayed(const Duration(seconds: 2));
     }
 
@@ -522,7 +567,7 @@ class _MainScreenState extends State<MainScreen> {
   /// por el canal appInterface (mensaje "fcm|...") y se muestra en pantalla.
   Future<void> _registerTokenInPage() async {
     try {
-      final token = _fcmToken ??= await _messaging.getToken().timeout(const Duration(seconds: 5));
+      final token = _fcmToken ??= await _getTokenSafe();
       if (token == null) {
         _showPushStatus('sin token FCM (APNs aun no listo)');
         return;
