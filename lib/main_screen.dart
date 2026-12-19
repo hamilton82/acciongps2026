@@ -119,7 +119,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   /// Diagnostico compacto del estado push para mostrar en pantalla:
-  /// permiso + APNs + ultimo error de getToken + ultimo mensaje de la web.
+  /// permiso + APNs + ultimo error de getToken + error nativo de iOS +
+  /// ultimo mensaje de la web.
   Future<String> _pushDiag() async {
     var permiso = '?';
     var apns = '?';
@@ -135,7 +136,16 @@ class _MainScreenState extends State<MainScreen> {
     } catch (e) {
       return 'error al consultar: $e';
     }
+    // Error que iOS devuelve al registrar con APNs (firma, red, entitlement).
+    var iosError = '';
+    if (Platform.isIOS) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        iosError = prefs.getString('apns_last_error') ?? '';
+      } catch (_) {}
+    }
     return 'permiso: $permiso, APNs: $apns, '
+        '${iosError.isEmpty ? '' : 'iOS: $iosError, '}'
         'error: ${_lastTokenError.isEmpty ? 'ninguno' : _lastTokenError}, '
         'web: $_lastWebMessage';
   }
