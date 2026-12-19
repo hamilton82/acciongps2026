@@ -45,14 +45,22 @@ class _MainScreenState extends State<MainScreen> {
 
   // Diagnostico de notificaciones push (visible en pantalla)
   String _lastWebMessage = 'ninguno';
+  String _lastTokenError = '';
   bool _directRegistered = false;
   String? _fcmToken;
 
   /// Muestra el estado del registro push en un SnackBar.
-  void _showPushStatus(String status) {
+  /// Si el messenger aun no existe (arranque temprano), reintenta en 1s.
+  void _showPushStatus(String status, {int retry = 0}) {
     developer.log('PUSH STATUS: $status');
     final messenger = messengerKey.currentState;
-    if (messenger == null) return;
+    if (messenger == null) {
+      if (retry < 15) {
+        Future.delayed(const Duration(seconds: 1),
+            () => _showPushStatus(status, retry: retry + 1));
+      }
+      return;
+    }
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
@@ -88,21 +96,48 @@ class _MainScreenState extends State<MainScreen> {
     if (Platform.isIOS) {
       final settings = await _messaging.getNotificationSettings();
       if (settings.authorizationStatus == AuthorizationStatus.denied) {
+        _lastTokenError = 'permiso DENEGADO por el usuario';
         developer.log('iOS: permiso de notificaciones DENEGADO por el usuario');
         return null;
       }
       final ready = await _waitForApnsToken();
       if (!ready) {
+        _lastTokenError = 'APNs sin token tras 30s';
         developer.log('iOS: APNs no entrego token (timeout)');
         // Igual lo intentamos: si el fallo era otra cosa, getToken avisa.
       }
     }
     try {
-      return await _messaging.getToken().timeout(const Duration(seconds: 10));
+      final t = await _messaging.getToken().timeout(const Duration(seconds: 10));
+      if (t == null) _lastTokenError = 'getToken() devolvio null';
+      return t;
     } catch (e) {
+      _lastTokenError = '$e';
       developer.log('getToken failed', error: e);
       return null;
     }
+  }
+
+  /// Diagnostico compacto del estado push para mostrar en pantalla:
+  /// permiso + APNs + ultimo error de getToken + ultimo mensaje de la web.
+  Future<String> _pushDiag() async {
+    var permiso = '?';
+    var apns = '?';
+    try {
+      final settings = await _messaging.getNotificationSettings();
+      permiso = settings.authorizationStatus.name;
+      if (Platform.isIOS) {
+        final t = await _messaging.getAPNSToken();
+        apns = t == null ? 'SIN TOKEN' : 'ok(${t.substring(0, 8)}…)';
+      } else {
+        apns = 'n/a (android)';
+      }
+    } catch (e) {
+      return 'error al consultar: $e';
+    }
+    return 'permiso: $permiso, APNs: $apns, '
+        'error: ${_lastTokenError.isEmpty ? 'ninguno' : _lastTokenError}, '
+        'web: $_lastWebMessage';
   }
 
   /// Registra el token FCM DIRECTAMENTE en el servidor (Traccar API),
@@ -454,6 +489,9 @@ class _MainScreenState extends State<MainScreen> {
     // 1) Permiso lo antes posible: en iOS ademas dispara el registro con APNs,
     //    que es requisito para poder obtener el token de FCM.
     await _messaging.requestPermission();
+    // Aviso inmediato: siempre debe verse algo en pantalla al abrir la app.
+    final s = await _messaging.getNotificationSettings();
+    _showPushStatus('arranque, permiso: ${s.authorizationStatus.name}');
     if (Platform.isAndroid) {
       // Crea el canal que FCM usa por defecto (nativo, via MainActivity)
       // y pide el permiso de notificaciones (obligatorio en Android 13+).
@@ -518,10 +556,8 @@ class _MainScreenState extends State<MainScreen> {
     String? token;
     // En iOS espera primero a que APNs entregue su token; sin eso cada
     // intento de getToken() lanza apns-token-not-set y se pierde el registro.
-    if (Platform.isIOS && await _waitForApnsToken() == false) {
-      _showPushStatus(
-          'APNs sin token tras 30s (permiso: '
-          '${(await _messaging.getNotificationSettings()).authorizationStatus.name})');
+    if (Platform.isIOS && !await _waitForApnsToken()) {
+      _showPushStatus('APNs sin token (${await _pushDiag()})');
       return;
     }
     for (var attempt = 0; attempt < 5; attempt++) {
@@ -531,20 +567,7 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     if (token == null) {
-      // Diagnostico: permiso y estado de APNs en iOS.
-      var detail = '';
-      if (Platform.isIOS) {
-        try {
-          final settings = await _messaging.getNotificationSettings();
-          final apns = await _messaging.getAPNSToken();
-          detail = ' (permiso: ${settings.authorizationStatus.name}, '
-              'APNs: ${apns == null ? 'SIN REGISTRAR' : 'ok'}, '
-              'ultimo mensaje web: $_lastWebMessage)';
-        } catch (e) {
-          detail = ' (error al consultar APNs: $e)';
-        }
-      }
-      _showPushStatus('NO se pudo obtener token FCM$detail');
+      _showPushStatus('NO se pudo obtener token FCM (${await _pushDiag()})');
       return;
     }
 
@@ -569,7 +592,7 @@ class _MainScreenState extends State<MainScreen> {
     try {
       final token = _fcmToken ??= await _getTokenSafe();
       if (token == null) {
-        _showPushStatus('sin token FCM (APNs aun no listo)');
+        _showPushStatus('sin token FCM (${await _pushDiag()})');
         return;
       }
       const script = r'''
