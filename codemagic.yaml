@@ -125,7 +125,9 @@ workflows:
       - name: Set up code signing settings on Xcode project
         script: xcode-project use-profiles
       - name: Build iOS IPA (signed release)
-        script: flutter build ipa --release --build-number="$(date +%Y%m%d%H%M%S)" --export-options-plist=/Users/builder/export_options.plist
+        # --build-name=1.4 fuerza CFBundleShortVersionString para que coincida
+        # exactamente con el numero de version que se crea en App Store Connect.
+        script: flutter build ipa --release --build-name=1.4 --build-number="$(date +%Y%m%d%H%M%S)" --export-options-plist=/Users/builder/export_options.plist
       - *verify_release_ipa
     artifacts:
       - build/ios/ipa/*.ipa
@@ -156,7 +158,7 @@ workflows:
           --archive-method=ad-hoc
           --custom-export-options='{"method":"ad-hoc"}'
       - name: Build iOS IPA (ad hoc, signed release)
-        script: flutter build ipa --release --build-number="$(date +%Y%m%d%H%M%S)" --export-options-plist=/Users/builder/export_options.plist
+        script: flutter build ipa --release --build-name=1.4 --build-number="$(date +%Y%m%d%H%M%S)" --export-options-plist=/Users/builder/export_options.plist
       - *verify_release_ipa
     artifacts:
       - build/ios/ipa/*.ipa
